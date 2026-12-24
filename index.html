@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firefly Jar</title>
+<style>
+  /* COLORS: change these to give the game a new mood */
+  :root {
+    --sky-top: #14213f;
+    --sky-low: #3f6275;
+    --hill: #15302f;
+    --glow: #ffe27a;
+    --text: #f6f1dc;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    height: 100vh; height: 100dvh;
+    overflow: hidden;
+    color: var(--text);
+    font-family: Georgia, serif;
+    background: linear-gradient(var(--sky-top), var(--sky-low));
+    user-select: none; -webkit-user-select: none;
+  }
+  #hill {
+    position: fixed; left: -20%; bottom: -22vh;
+    width: 140%; height: 42vh;
+    border-radius: 50%; background: var(--hill);
+  }
+  #meadow { position: fixed; inset: 0; touch-action: manipulation; }
+
+  #top {
+    position: fixed; top: 0; left: 0; right: 0; padding: 18px 22px;
+    display: flex; justify-content: space-between;
+    font-size: 22px; pointer-events: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Each firefly is a big invisible circle (easy to tap) with a small dot */
+  .fly { position: absolute; left: 0; top: 0; width: 64px; height: 64px; cursor: pointer; }
+  .fly::after {
+    content: ""; position: absolute; inset: 25px; border-radius: 50%;
+    background: #7d8a78; transition: background .2s, box-shadow .2s;
+  }
+  .fly.lit::after { background: var(--glow); box-shadow: 0 0 18px 8px #ffe27a88; }
+
+  .pop {
+    position: absolute; font-size: 22px; pointer-events: none;
+    transform: translate(-50%, -50%); animation: rise .7s forwards;
+  }
+  @keyframes rise { to { opacity: 0; margin-top: -45px; } }
+
+  /* The jar glows brighter as --fill goes from 0 to 1 */
+  #jar {
+    --fill: 0;
+    position: fixed; left: 50%; bottom: 24px; margin-left: -38px;
+    width: 76px; height: 92px; pointer-events: none;
+    border: 3px solid #d5e6e6aa; border-radius: 12px 12px 20px 20px;
+    background: rgb(255 226 122 / calc(var(--fill) * .85));
+    box-shadow: 0 0 calc(var(--fill) * 90px) calc(var(--fill) * 25px) #ffe27a99;
+    transition: background .3s, box-shadow .3s;
+  }
+  #jar::before {
+    content: ""; position: absolute; left: 5px; right: 5px; top: -15px;
+    height: 12px; border-radius: 4px; background: #b98d5b;
+  }
+
+  #menu {
+    position: fixed; inset: 0; padding: 24px;
+    display: flex; flex-direction: column; gap: 18px;
+    align-items: center; justify-content: center; text-align: center;
+    background: #14213fb8;
+  }
+  #menu[hidden] { display: none; }
+  h1 { font-size: clamp(40px, 11vw, 72px); font-weight: normal; }
+  #message { font-size: 19px; line-height: 1.5; max-width: 26em; }
+  button {
+    font: inherit; font-size: 21px; padding: 13px 32px; cursor: pointer;
+    border: 0; border-radius: 12px; background: var(--glow); color: #2b2a18;
+  }
+  button:hover { background: #fff0ad; }
+  button:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+</style>
+</head>
+<body>
+  <div id="hill"></div>
+  <div id="jar"></div>
+  <div id="meadow"></div>
+  <div id="top"><span id="score"></span><span id="time"></span></div>
+
+  <div id="menu">
+    <h1 id="title">Firefly Jar</h1>
+    <p id="message">Tap fireflies while they glow. Catch several in a row for bonus points. Tapping a dark one, or empty air, ends your streak.</p>
+    <button id="play">Play</button>
+  </div>
+
+<script>
+// ---------- SETTINGS: try changing these numbers! ----------
+const GAME_SECONDS = 30;    // how long a round lasts
+const FLY_COUNT    = 9;     // how many fireflies are flying
+const FLY_SPEED    = 70;    // how fast they move (pixels per second)
+const FULL_JAR     = 60;    // points needed for the brightest jar
+const MAX_BONUS    = 5;     // most points one catch can give
+const FLY_SIZE     = 64;    // matches the .fly size in the CSS
+
+// ---------- Grab the page elements we need ----------
+const find = id => document.getElementById(id);
+const meadow = find("meadow"), jar = find("jar"), menu = find("menu");
+
+// ---------- Things the game remembers ----------
+let flies = [], score = 0, streak = 0, timeLeft = 0, lastFrame = 0;
+let best = 0;
+try { best = Number(localStorage.getItem("firefly-best")) || 0; } catch {}
+
+const random = (min, max) => min + Math.random() * (max - min);
+
+// Put a firefly somewhere new, heading in a random direction
+function place(fly) {
+  fly.x = random(0, innerWidth - FLY_SIZE);
+  fly.y = random(60, innerHeight - 200);
+  fly.angle = random(0, Math.PI * 2);
+  setLit(fly, false);
+}
+
+// Turn a firefly's light on or off, and pick when it next changes
+function setLit(fly, lit) {
+  fly.lit = lit;
+  fly.timer = lit ? random(0.8, 1.6) : random(0.5, 2);
+  fly.el.classList.toggle("lit", lit);
+}
+
+function showScore() {
+  find("score").textContent = "Score " + score;
+  find("time").textContent = Math.ceil(timeLeft) + "s";
+  jar.style.setProperty("--fill", Math.min(score / FULL_JAR, 1));
+}
+
+// Show a little message that floats up from where you tapped
+function pop(text, x, y) {
+  const el = document.createElement("div");
+  el.className = "pop";
+  el.textContent = text;
+  el.style.left = x + "px";
+  el.style.top = y + "px";
+  el.onanimationend = () => el.remove();
+  meadow.append(el);
+}
+
+// ---------- Tapping ----------
+meadow.addEventListener("pointerdown", event => {
+  if (timeLeft <= 0) return;
+  // Of the fireflies under your finger, prefer one that is glowing
+  const touched = flies.filter(f =>
+    Math.hypot(f.x + FLY_SIZE / 2 - event.clientX,
+               f.y + FLY_SIZE / 2 - event.clientY) < FLY_SIZE / 2);
+  const caught = touched.find(f => f.lit);
+
+  if (caught) {
+    streak++;
+    const points = Math.min(streak, MAX_BONUS);
+    score += points;
+    pop("+" + points, event.clientX, event.clientY);
+    place(caught);
+  } else {
+    streak = 0;
+    pop(touched.length ? "too dark" : "miss", event.clientX, event.clientY);
+  }
+  showScore();
+});
+
+// ---------- The game loop: runs about 60 times a second ----------
+function loop(now) {
+  // Seconds since the last frame (capped, in case you switch tabs)
+  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  lastFrame = now;
+  timeLeft -= dt;
+  if (timeLeft <= 0) return endGame();
+
+  for (const fly of flies) {
+    fly.angle += random(-3, 3) * dt;              // wobble a bit
+    fly.x += Math.cos(fly.angle) * FLY_SPEED * dt;
+    fly.y += Math.sin(fly.angle) * FLY_SPEED * dt;
+
+    // Bounce off the edges
+    const right = innerWidth - FLY_SIZE, bottom = innerHeight - 140;
+    if (fly.x < 0 || fly.x > right)   fly.angle = Math.PI - fly.angle;
+    if (fly.y < 50 || fly.y > bottom) fly.angle = -fly.angle;
+    fly.x = Math.max(0, Math.min(right, fly.x));
+    fly.y = Math.max(50, Math.min(bottom, fly.y));
+
+    fly.timer -= dt;
+    if (fly.timer <= 0) setLit(fly, !fly.lit);
+    fly.el.style.transform = `translate(${fly.x}px, ${fly.y}px)`;
+  }
+  showScore();
+  requestAnimationFrame(loop);
+}
+
+// ---------- Start and finish ----------
+function startGame() {
+  score = 0; streak = 0; timeLeft = GAME_SECONDS;
+  meadow.replaceChildren();
+  flies = [];
+  for (let i = 0; i < FLY_COUNT; i++) {
+    const fly = { el: document.createElement("div") };
+    fly.el.className = "fly";
+    meadow.append(fly.el);
+    place(fly);
+    flies.push(fly);
+  }
+  menu.hidden = true;
+  lastFrame = performance.now();
+  requestAnimationFrame(loop);
+}
+
+function endGame() {
+  timeLeft = 0;
+  showScore();
+  const newBest = score > best;
+  if (newBest) {
+    best = score;
+    try { localStorage.setItem("firefly-best", best); } catch {}
+  }
+  find("title").textContent = score + (score === 1 ? " point" : " points");
+  find("message").textContent = newBest ? "That's your new best!" : "Your best is " + best + ".";
+  find("play").textContent = "Play again";
+  menu.hidden = false;
+}
+
+find("play").addEventListener("click", startGame);
+showScore();
+</script>
+</body>
+</html>
